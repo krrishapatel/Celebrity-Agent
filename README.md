@@ -1,6 +1,7 @@
 # Serena Williams Conversational Agent
 
 Built for CIS 1990: Designing AI Agents
+
 A conversational agent that embodies Serena Williams, built with:
 
 - **Memory Store**: Semantic search over curated information about Serena Williams
