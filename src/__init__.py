@@ -1,0 +1,1 @@
+"""Celebrity agent package."""
