@@ -1,0 +1,9 @@
+# The README's first step installs this file. It was referenced but missing.
+numpy>=1.24
+wikipedia>=1.4
+sentence-transformers>=2.2
+
+# 1.0 is a floor, not a preference. llm.py uses `Mistral(api_key=...)` and
+# `client.chat.complete(...)`, which is the 1.x API. On 0.x it was
+# `MistralClient` and `client.chat(...)`, and this code will not run.
+mistralai>=1.0

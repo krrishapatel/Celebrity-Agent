@@ -1,0 +1,5 @@
+# The test suite deliberately needs neither torch nor the Mistral SDK. The heavy
+# imports are lazy, so this is the whole install for tests and linting.
+numpy>=1.24
+pytest>=8.0
+ruff==0.15.20

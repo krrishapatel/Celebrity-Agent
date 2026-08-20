@@ -6,15 +6,30 @@ import re
 import warnings
 from dataclasses import dataclass, field, asdict
 from typing import Any
-import requests
-from bs4 import BeautifulSoup
-import wikipedia
-import wikipedia.exceptions
-from sentence_transformers import SentenceTransformer
 import numpy as np
 
 # Suppress Hugging Face Hub "unauthenticated requests" warning (optional token only affects rate limits)
 warnings.filterwarnings("ignore", message=".*unauthenticated requests to the HF Hub.*")
+
+EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+
+# Relative to this file, not to the working directory. Running the agent from
+# anywhere other than the repo root used to fail to find its own index.
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_INDEX_DIR = os.path.join(_REPO_ROOT, "data", "index")
+
+
+def load_embedding_model(name: str = EMBEDDING_MODEL_NAME) -> Any:
+    """Load the sentence-transformers model.
+
+    Imported here rather than at module level. sentence-transformers pulls in
+    torch, several seconds and hundreds of MB, which the pure retrieval and
+    chunking logic does not need. It also means a missing dependency surfaces
+    when the model is actually wanted instead of at import.
+    """
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(name)
 
 
 @dataclass
@@ -32,37 +47,33 @@ class MemoryStore:
 
     chunks: list[MemoryChunk] = field(default_factory=list)
     embeddings: np.ndarray = field(default=None)
-    _model: SentenceTransformer = field(default=None, init=False, repr=False)
+    _model: Any = field(default=None, init=False, repr=False)
 
     @property
-    def model(self) -> SentenceTransformer:
+    def model(self) -> Any:
         """Lazy initialization of the embedding model."""
         if self._model is None:
-            self._model = SentenceTransformer('all-MiniLM-L6-v2')
+            self._model = load_embedding_model()
         return self._model
 
     def retrieve(self, query: str, top_k: int = 3) -> list[dict]:
         """Return the most relevant chunks for a given user query."""
         if not self.chunks:
             return []
-        
-        # Compute similarities if embeddings exist
+
         if self.embeddings is not None and len(self.embeddings) > 0:
-            # Compute query embedding
+            if len(self.embeddings) != len(self.chunks):
+                raise ValueError(
+                    f"Index is inconsistent: {len(self.chunks)} chunks but "
+                    f"{len(self.embeddings)} embeddings. Rebuild it with "
+                    "`python -m src.memory_store`."
+                )
             query_embedding = self.model.encode([query])
-            similarities = np.dot(self.embeddings, query_embedding.T).flatten()
+            similarities = _cosine_similarities(self.embeddings, query_embedding)
             top_indices = np.argsort(similarities)[::-1][:top_k]
         else:
-            # Fallback to keyword matching if embeddings not available
-            query_lower = query.lower()
-            scores = []
-            for i, chunk in enumerate(self.chunks):
-                text_lower = chunk.text.lower()
-                score = sum(1 for word in query_lower.split() if word in text_lower)
-                scores.append((score, i))
-            scores.sort(reverse=True)
-            top_indices = [idx for _, idx in scores[:top_k]]
-        
+            top_indices = self._keyword_matches(query, top_k)
+
         # Return chunks as dictionaries
         results = []
         for idx in top_indices:
@@ -72,14 +83,54 @@ class MemoryStore:
                 "topic": chunk.topic,
                 "metadata": chunk.metadata
             })
-        
+
         return results
+
+    def _keyword_matches(self, query: str, top_k: int) -> list[int]:
+        """Rank chunks by how many query words they contain, best first."""
+        query_lower = query.lower()
+        scores = []
+        for i, chunk in enumerate(self.chunks):
+            text_lower = chunk.text.lower()
+            score = sum(1 for word in query_lower.split() if word in text_lower)
+            # A chunk sharing no words with the question is not evidence. This
+            # used to hand back whichever chunks sat last in the index, and the
+            # content module presented them as the answer's grounding.
+            if score > 0:
+                scores.append((score, -i, i))
+        scores.sort(reverse=True)
+        return [idx for _, _, idx in scores[:top_k]]
+
+
+def _cosine_similarities(matrix: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """Cosine similarity between each row of `matrix` and a single query vector.
+
+    all-MiniLM-L6-v2 ends with a normalization layer, so its output is already
+    unit length and a plain dot product happens to be cosine. Dividing by the
+    norms here is a no-op for that model and keeps this correct for one that does
+    not normalize.
+    """
+    query_vector = np.asarray(query, dtype=float).reshape(-1)
+    matrix = np.asarray(matrix, dtype=float)
+
+    row_norms = np.linalg.norm(matrix, axis=1)
+    query_norm = np.linalg.norm(query_vector)
+    if query_norm == 0:
+        return np.zeros(len(matrix))
+
+    # Substitute 1 for a zero row's norm rather than dividing by zero. Its dot
+    # product with the query is 0 either way, so it lands at zero similarity.
+    safe_norms = np.where(row_norms == 0, 1.0, row_norms)
+    return (matrix @ query_vector) / (safe_norms * query_norm)
 
 
 def collect_serena_sources() -> list[dict]:
     """Collect information about Serena Williams from various sources."""
+    import wikipedia
+    import wikipedia.exceptions
+
     sources = []
-    
+
     # Wikipedia
     try:
         print("Collecting Wikipedia data...")
@@ -188,23 +239,45 @@ def collect_serena_sources() -> list[dict]:
     return sources
 
 
+TOPIC_KEYWORDS = {
+    "career": ["tennis", "match", "tournament", "grand slam", "wimbledon", "us open", "french open", "australian open", "championship", "title", "serve", "forehand", "backhand", "training", "practice", "coach", "player", "court", "racket"],
+    "motherhood": ["mother", "daughter", "olympia", "parent", "family", "baby", "pregnancy", "maternal", "legacy", "next generation", "child"],
+    "race": ["black", "african american", "overlooked", "discrimination", "equality", "justice", "representation", "diversity", "inclusion", "racism", "woman of color"],
+    "business": ["venture", "investment", "business", "company", "entrepreneur", "startup", "investor", "serena ventures", "invest"],
+    "mental_health": ["mental health", "self-care", "well-being", "therapy", "counseling", "stress", "anxiety", "depression", "rest", "balance", "health"],
+    "advocacy": ["advocate", "fight", "speak up", "platform", "voice", "change", "activism", "social justice", "equality", "stand up"]
+}
+
+# Whole words, plus a simple plural, rather than a substring search. "rest" used
+# to match "interested" and "invest" used to match "investigation", so ordinary
+# paragraphs picked up topics nobody wrote a keyword for.
+TOPIC_PATTERNS = {
+    topic: [re.compile(r"\b" + re.escape(kw) + r"(?:s|es)?\b") for kw in keywords]
+    for topic, keywords in TOPIC_KEYWORDS.items()
+}
+
+
+def classify_topic(text: str) -> str:
+    """Label a paragraph with the topic whose keywords it matches most."""
+    lowered = text.lower()
+    scores = {}
+    for topic, patterns in TOPIC_PATTERNS.items():
+        score = sum(1 for pattern in patterns if pattern.search(lowered))
+        if score > 0:
+            scores[topic] = score
+    if not scores:
+        return "general"
+    # Ties go to the first topic in TOPIC_KEYWORDS, which keeps this deterministic.
+    return max(scores.items(), key=lambda item: item[1])[0]
+
+
 def chunk_text_by_paragraph(text: str, source_info: dict) -> list[MemoryChunk]:
     """Chunk text by paragraph and assign topic labels."""
     chunks = []
-    
+
     # Split by paragraphs (double newlines or single newlines after periods)
     paragraphs = re.split(r'\n\s*\n|\.\s*\n', text)
-    
-    # Topic keywords for classification
-    topic_keywords = {
-        "career": ["tennis", "match", "tournament", "grand slam", "wimbledon", "us open", "french open", "australian open", "championship", "title", "serve", "forehand", "backhand", "training", "practice", "coach", "player", "court", "racket"],
-        "motherhood": ["mother", "daughter", "olympia", "parent", "family", "baby", "pregnancy", "maternal", "legacy", "next generation", "child"],
-        "race": ["black", "african american", "overlooked", "discrimination", "equality", "justice", "representation", "diversity", "inclusion", "racism", "woman of color"],
-        "business": ["venture", "investment", "business", "company", "entrepreneur", "startup", "investor", "serena ventures", "invest"],
-        "mental_health": ["mental health", "self-care", "well-being", "therapy", "counseling", "stress", "anxiety", "depression", "rest", "balance", "health"],
-        "advocacy": ["advocate", "fight", "speak up", "platform", "voice", "change", "activism", "social justice", "equality", "stand up"]
-    }
-    
+
     chunk_id = 0
     for para in paragraphs:
         para = para.strip()
@@ -225,20 +298,8 @@ def chunk_text_by_paragraph(text: str, source_info: dict) -> list[MemoryChunk]:
             else:
                 para = truncated + "..."
         
-        # Classify topic
-        para_lower = para.lower()
-        topic_scores = {}
-        for topic, keywords in topic_keywords.items():
-            score = sum(1 for keyword in keywords if keyword in para_lower)
-            if score > 0:
-                topic_scores[topic] = score
-        
-        # Assign topic (default to "general" if no match)
-        if topic_scores:
-            topic = max(topic_scores.items(), key=lambda x: x[1])[0]
-        else:
-            topic = "general"
-        
+        topic = classify_topic(para)
+
         chunk = MemoryChunk(
             text=para,
             topic=topic,
@@ -255,7 +316,7 @@ def chunk_text_by_paragraph(text: str, source_info: dict) -> list[MemoryChunk]:
     return chunks
 
 
-def build_memory_store(out_dir: str = "data/index") -> None:
+def build_memory_store(out_dir: str = DEFAULT_INDEX_DIR) -> None:
     """Build the memory store from the sources."""
     print("Collecting sources...")
     sources = collect_serena_sources()
@@ -297,18 +358,18 @@ def build_memory_store(out_dir: str = "data/index") -> None:
     print(f"  - embeddings.npy: {memory_store.embeddings.shape}")
 
 
-def load_memory_store(index_dir: str = "data/index") -> MemoryStore:
+def load_memory_store(index_dir: str = DEFAULT_INDEX_DIR) -> MemoryStore:
     """Load a memory store from disk."""
     index_path = os.path.join(index_dir, "index.json")
     embeddings_path = os.path.join(index_dir, "embeddings.npy")
-    
+
     if not os.path.exists(index_path):
         raise FileNotFoundError(f"Index file not found: {index_path}. Run build_memory_store() first.")
-    
+
     # Load chunks
     with open(index_path, "r") as f:
         data = json.load(f)
-    
+
     chunks = []
     for chunk_data in data["chunks"]:
         chunk = MemoryChunk(
@@ -317,16 +378,24 @@ def load_memory_store(index_dir: str = "data/index") -> MemoryStore:
             metadata=chunk_data.get("metadata", {})
         )
         chunks.append(chunk)
-    
+
     # Create memory store
     memory_store = MemoryStore(chunks=chunks)
-    
+
     # Load embeddings if available
     if os.path.exists(embeddings_path):
-        memory_store.embeddings = np.load(embeddings_path)
-        # Pre-load the model now so the first user message isn't slow
-        _ = memory_store.model
-    
+        embeddings = np.load(embeddings_path)
+        # Checked at load, not at the first question. A half-rebuilt index used to
+        # load fine and then raise IndexError mid-conversation, or quietly return
+        # the wrong chunk for every query.
+        if len(embeddings) != len(chunks):
+            raise ValueError(
+                f"{embeddings_path} has {len(embeddings)} embeddings but "
+                f"{index_path} has {len(chunks)} chunks. Rebuild the index with "
+                "`python -m src.memory_store`."
+            )
+        memory_store.embeddings = embeddings
+
     return memory_store
 
 

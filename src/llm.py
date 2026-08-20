@@ -1,7 +1,6 @@
 """Mistral client helper for HW3."""
 
 import os
-from mistralai import Mistral
 
 MODEL_NAME = "mistral-small-latest" # feel free to change this to a different model
 
@@ -13,6 +12,10 @@ def query_llm(prompt: str, temperature: float = 0.0) -> str:
             "Missing MISTRAL_API_KEY environment variable. "
             "Set it before calling query_llm()."
         )
+    # Imported here so the modules that only build prompts can be imported, and
+    # tested, without the SDK installed.
+    from mistralai import Mistral
+
     try:
         client = Mistral(api_key=api_key)
         response = client.chat.complete(
@@ -22,4 +25,4 @@ def query_llm(prompt: str, temperature: float = 0.0) -> str:
         )
         return response.choices[0].message.content
     except Exception as e:
-        raise RuntimeError(f"Error querying LLM: {e}")
+        raise RuntimeError(f"Error querying LLM: {e}") from e
