@@ -2,12 +2,7 @@
 
 Built for CIS 1990: Designing AI Agents
 
-A conversational agent that embodies Serena Williams, built with:
-
-- **Memory Store**: Semantic search over curated information about Serena Williams
-- **Content Module**: Grounded response planning based on retrieved evidence
-- **Style Module**: Voice transformation to match Serena's distinctive speaking style
-- **Chat Runner**: Interactive CLI for conversations with the agent
+A CLI chat agent that answers as Serena Williams. Each reply goes through three steps: retrieve relevant chunks from a memory store of public material about her, plan the answer from that evidence, then rewrite the plan in her speaking style.
 
 ## Project layout
 
@@ -83,14 +78,12 @@ ruff check .
 
 The tests need numpy and nothing else. The heavy dependencies are imported where
 they are used, not at module level, so the retrieval, chunking and conversation
-logic can be tested without downloading torch or holding an API key. That also
-means the CLI no longer pays a multi-second model import just to tell you the
-index is missing.
+logic can be tested without downloading torch or holding an API key.
 
-## Implementation Details
+## How it works
 
 ### Memory Store
-- Uses Wikipedia API and curated sources covering Serena's career, advocacy, motherhood, business ventures, and more
+- Uses the Wikipedia API plus hand-picked quotes on Serena's career, advocacy, motherhood and business ventures
 - Chunks text by paragraph with automatic topic classification
 - Uses sentence-transformers (all-MiniLM-L6-v2) for semantic embeddings
 - Retrieves top-k most relevant chunks based on cosine similarity
@@ -98,31 +91,25 @@ index is missing.
 ### Content Module
 - Parses user queries and retrieves relevant evidence
 - Creates structured content plans using LLM prompting
-- Ensures all factual claims are grounded in retrieved evidence
+- Prompts the model to build the plan only from the retrieved evidence
 
 ### Style Module
-- Transforms content plans into Serena's authentic voice
+- Rewrites the content plan in Serena's voice
 - Captures her confident, direct style with frequent "I" statements
 - Reflects her competitive mindset, advocacy themes, and references to being underestimated
-- Preserves factual accuracy while matching her conversational patterns
+- Tells the model to keep the facts from the plan and not add new ones
 
 ### Conversation Management
 - Detects natural conversation endpoints (goodbyes, thanks, etc.)
 - A sign-off is matched against the whole message, not searched for inside it. "Thanks" ends the chat; "Thanks, but what about Venus" does not, and anything with a question mark never does
-- Adds authentic sign-offs
+- Adds an in-character sign-off
 - Auto-ends after 10 turns
 
 ## Notes on the index
 
-- `data/index/` is committed, so it can go stale relative to the code. Both `load_memory_store` and `retrieve` refuse an index whose embedding count does not match its chunk count, instead of raising partway through a conversation.
+- `data/index/` is committed. Both `load_memory_store` and `retrieve` refuse an index whose embedding count does not match its chunk count, instead of raising partway through a conversation.
 - Retrieval scores by cosine similarity. all-MiniLM-L6-v2 returns unit-length vectors, so this matches what the shipped index was built for and stays correct if the model is changed.
-- Topic labels in the committed index were produced by an earlier keyword pass. They are prompt metadata only; retrieval ranks on the embeddings.
-
-## Known gaps
-
-- The curated sources are quotes assembled by hand, not scraped. Only the Wikipedia page is fetched live.
-- There is no check that a reply stuck to the retrieved evidence, so the style step can still drift.
-- Conversation history is not fed back into retrieval, so each question is answered on its own.
+- Topic labels are prompt metadata; retrieval ranks on the embeddings.
 
 ## Notes
 

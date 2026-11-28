@@ -1,8 +1,8 @@
-# Celebrity Agent Writeup — Serena Williams
+# Celebrity Agent Writeup: Serena Williams
 
 ## Celebrity
 
-I picked Serena Williams because there's a ton of public material about her—interviews, essays, documentaries, press conferences—and her voice is really distinct. She's confident and direct, uses "I" a lot, talks about being underestimated and proving people wrong, and mixes competitiveness with warmth. Motherhood and legacy come up all the time. That made it easier to define a style and to pull useful chunks from real quotes.
+I picked Serena Williams because there's a ton of public material about her (interviews, essays, documentaries, press conferences), and her voice is really distinct. She's confident and direct, uses "I" a lot, talks about being underestimated and proving people wrong, and mixes competitiveness with warmth. Motherhood and legacy come up all the time. That made it easier to define a style and to pull useful chunks from real quotes.
 
 ---
 
@@ -26,7 +26,7 @@ Sources are a mix of live pull and hand-pasted text. I use the Wikipedia API to 
 
 The content step is: get the user message, call `memory.retrieve(user_message, top_k=5)`, then pass the user message and those chunks into `make_content_plan`. There's no separate "query parsing" step; the same message is used both for retrieval and for the plan. The LLM sees the user message plus the retrieved evidence and is asked to output a single outline: what to say first, what points to hit, and how to wrap up. I tell it to give one flow of points, not "if they ask X then say Y" branches, so the style module gets one clear plan.
 
-When nothing relevant is found, retrieval still returns something (e.g. top 5 by similarity), and the prompt says that if evidence doesn't fit, Serena should respond in character but stay vague or acknowledge she doesn't have a specific answer. When retrieved chunks have low relevance, the content plan prompt instructs Serena to stay in character but acknowledge she doesn't have specifics on that topic, avoiding hallucination. So far I haven't added special error messages; the LLM handles low-relevance cases in the plan.
+When nothing relevant is found, retrieval still returns the top 5 by similarity, and the prompt says that if the evidence doesn't fit, Serena should stay in character but say she doesn't have specifics on that topic instead of making something up. So far I haven't added special error messages; the LLM handles low-relevance cases in the plan.
 
 ---
 
@@ -88,11 +88,7 @@ When nothing relevant is found, retrieval still returns something (e.g. top 5 by
 
 **Serena:** So glad we got to talk. Never let anyone define your limits. That's my parting gift to you.
 
-*(Retrieval pulled business/Serena Ventures, career, advocacy, and sisterhood chunks for the questions above. The style module turned each content plan into first-person Serena voice. The final "Thanks" triggered `should_end`; the reply above is the last response with `add_signoff` applied—demonstrating retrieval, stylized output, and a natural goodbye.)*
-
-**You:** Thanks so much, this was great.
-
-**Serena:** So glad we got to talk. Never let anyone define your limits. That's my parting gift to you.
+*(Retrieval pulled business/Serena Ventures, career, advocacy, and sisterhood chunks for the questions above. The style module turned each content plan into first-person Serena voice. The final "Thanks" triggered `should_end`; the reply above is the last response with `add_signoff` applied.)*
 
 ---
 
@@ -107,7 +103,3 @@ When nothing relevant is found, retrieval still returns something (e.g. top 5 by
 - **Preloading the embedding model:** When we load the memory store, we trigger the sentence-transformers model once so the first user message doesn't wait on model load. That way the first reply feels responsive.
 
 - **Cleanup in style module:** The LLM sometimes added labels or parenthetical notes. Instead of only prompting harder, I added `_clean_response` to strip those so the user only sees Serena's lines.
-
----
-
-*You can convert this to PDF with any editor (e.g. open the .md in VS Code and use "Print" / "Export to PDF") or a tool like Pandoc. Save the PDF as `celebrity_agent.pdf` for submission.*
